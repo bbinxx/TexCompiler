@@ -19,6 +19,7 @@ pipeline {
         ATLAS_COMPOSE_FILE = '/home/ninja/workspace/projects/TexCompiler/compose.atlas.generated.yaml'
         TEXCOMPILER_DOCKER_PORT = '8001'
         TEXCOMPILER_TOKEN_CREDENTIAL_ID = 'texcompiler-api-token'
+        STATE_DIR = '/var/lib/jenkins/atlas-deploy-state'
     }
 
     stages {
@@ -34,9 +35,15 @@ pipeline {
                         returnStdout: true
                     ).trim()
 
-                    def previousSha = fileExists('.atlas-last-deployed-main-sha')
-                        ? readFile('.atlas-last-deployed-main-sha').trim()
-                        : ''
+                    def previousSha = sh(
+                        script: '''
+                            mkdir -p "$STATE_DIR"
+                            if [ -r "$STATE_DIR/texcompiler-main.sha" ]; then
+                              cat "$STATE_DIR/texcompiler-main.sha"
+                            fi
+                        ''',
+                        returnStdout: true
+                    ).trim()
 
                     env.DEPLOY_REQUIRED = previousSha == env.DEPLOY_SHA ? 'false' : 'true'
                     currentBuild.description = "main ${env.DEPLOY_SHA.take(7)}"
@@ -254,15 +261,15 @@ print("Running container security and port policy validated.")
                             if (env.OLD_IMAGE_ID?.trim()) {
                                 echo('Deployment failed; restoring the previous TexCompiler image.')
                                 try {
-                                    sh """
+                                    sh '''
                                         set -euo pipefail
-                                        docker image tag '${env.OLD_IMAGE_ID}' texcompiler:local
+                                        docker image tag "$OLD_IMAGE_ID" texcompiler:local
                                         docker compose \
                                           --project-name texcompiler \
                                           --project-directory "$WORKSPACE/source" \
                                           -f "$ATLAS_COMPOSE_FILE" \
                                           up -d --no-build --force-recreate --wait
-                                    """
+                                    '''
                                 } catch (rollbackError) {
                                     echo("TexCompiler rollback also failed: ${rollbackError}")
                                 }
@@ -279,10 +286,11 @@ print("Running container security and port policy validated.")
                 expression { env.DEPLOY_REQUIRED == 'true' }
             }
             steps {
-                writeFile(
-                    file: '.atlas-last-deployed-main-sha',
-                    text: "${env.DEPLOY_SHA}\n"
-                )
+                sh '''
+                    set -euo pipefail
+                    mkdir -p "$STATE_DIR"
+                    printf '%s\\n' "$DEPLOY_SHA" > "$STATE_DIR/texcompiler-main.sha"
+                '''
                 echo("TexCompiler deployed successfully at ${env.DEPLOY_SHA}.")
             }
         }

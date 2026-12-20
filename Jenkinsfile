@@ -99,17 +99,16 @@ pipeline {
 
         stage('Web tests') {
             steps {
-                // Pure node:test suites over web/static/js; no browser needed
-                // (scripts/verification/browser.cjs is the Chrome-based one and
-                // is intentionally not run here).
+                // Always containerized: web/static/js/project.js is ESM without
+                // a package.json, so only Node >= 22 auto-detects it. The agent
+                // ships Node 18, which fails with "Named export not found"
+                // (reproduced: node18 exit=1, node22 pass 3 fail 0).
+                // scripts/verification/browser.cjs is the Chrome-based check and
+                // is intentionally not run here.
                 sh '''
                     set -eu
-                    if command -v node >/dev/null 2>&1; then
+                    docker run --rm -v "$WORKSPACE:/src" -w /src "$NODE_IMAGE" \
                       node --test tests/web/*.test.mjs
-                    else
-                      docker run --rm -v "$WORKSPACE:/src" -w /src "$NODE_IMAGE" \
-                        node --test tests/web/*.test.mjs
-                    fi
                 '''
             }
         }

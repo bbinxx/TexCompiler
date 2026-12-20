@@ -13,6 +13,11 @@
 // scripts/dev/run-rust.sh; this pipeline deploys through compose.yaml so the
 // service runs in the hardened profile (read-only rootfs, cap_drop ALL,
 // seccomp, pids/memory/cpu limits) instead of directly on the executor.
+//
+// Every sh step below must stay POSIX: Jenkins executes them with /bin/sh,
+// which is dash on Debian/Ubuntu agents, so bashisms (pipefail, [[ ]],
+// arrays) fail before the stage starts. The one bash -c lives inside the
+// Rust container, where bash exists.
 pipeline {
     agent any                               // executor must have Docker + Compose
 
@@ -49,7 +54,7 @@ pipeline {
         stage('Preflight') {
             steps {
                 sh '''
-                    set -euo pipefail
+                    set -eu
                     command -v docker >/dev/null || { echo 'docker is not installed on this executor'; exit 1; }
                     docker version --format 'Docker server {{.Server.Version}}'
                     docker compose version
@@ -68,7 +73,7 @@ pipeline {
                 // CARGO_TARGET_DIR points at /tmp so the container never writes
                 // root-owned files into the Jenkins workspace.
                 sh '''
-                    set -euo pipefail
+                    set -eu
                     mkdir -p "$HOME/.cache/texcompiler-cargo-registry"
                     docker run --rm \
                       -v "$WORKSPACE:/src" \
@@ -98,7 +103,7 @@ pipeline {
                 // (scripts/verification/browser.cjs is the Chrome-based one and
                 // is intentionally not run here).
                 sh '''
-                    set -euo pipefail
+                    set -eu
                     if command -v node >/dev/null 2>&1; then
                       node --test tests/web/*.test.mjs
                     else
@@ -119,7 +124,7 @@ pipeline {
         stage('Container policy check') {
             steps {
                 sh '''
-                    set -euo pipefail
+                    set -eu
                     if command -v node >/dev/null 2>&1 && test -r /proc/sys/user/max_user_namespaces; then
                       node scripts/verification/container-policy.cjs
                     else
@@ -132,7 +137,7 @@ pipeline {
         stage('Deploy') {
             steps {
                 sh '''
-                    set -euo pipefail
+                    set -eu
                     docker compose up -d
                 '''
             }
@@ -143,7 +148,7 @@ pipeline {
                 // Dockerfile HEALTHCHECK has start-period=90s, so poll /ready
                 // rather than relying on a single immediate request.
                 sh '''
-                    set -euo pipefail
+                    set -eu
                     echo "Waiting for $SERVICE_URL/ready"
                     ready=0
                     for attempt in $(seq 1 60); do

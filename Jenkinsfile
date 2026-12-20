@@ -1,44 +1,163 @@
-// Jenkinsfile — clone + Docker Compose deploy
+// Jenkinsfile — clone the repository and deploy TexCompiler with Docker Compose.
+//
+// Deploy target: 127.0.0.1:8001, per deploy/texcompiler.env.example
+//   TEXCOMPILER_BIND=127.0.0.1:8001
+// and compose.yaml
+//   ports: "127.0.0.1:${TEXCOMPILER_PORT:-8001}:8000"
+// The container listens on PORT=8000 (Dockerfile) and is mapped to 8001 on the host.
+//
+// The executor needs only Docker + the Compose plugin: the Rust gates run
+// inside the same pinned rust:1.100.0-bookworm image the Dockerfile builds
+// with, so no rustup, system toolchain or Node install is required on the
+// Jenkins node. The native (non-Docker) path is ./run.sh ->
+// scripts/dev/run-rust.sh; this pipeline deploys through compose.yaml so the
+// service runs in the hardened profile (read-only rootfs, cap_drop ALL,
+// seccomp, pids/memory/cpu limits) instead of directly on the executor.
 pipeline {
     agent any                               // executor must have Docker + Compose
 
     options {
         timestamps()
         disableConcurrentBuilds()
-        timeout(time: 20, unit: 'MINUTES')
+        timeout(time: 60, unit: 'MINUTES')  // cargo release build + first TeX Live image build
+        buildDiscarder(logRotator(numToKeepStr: '20'))
     }
 
     environment {
-        COMPOSE_PROJECT_NAME = 'texcompiler'
-        TEXCOMPILER_PORT     = '8001'
-        // TEXCOMPILER_API_TOKEN from Jenkins credentials, if the service needs one
-        TEXCOMPILER_API_TOKEN = credentials('texcompiler-api-token')
+        COMPOSE_PROJECT_NAME    = 'texcompiler'
+        TEXCOMPILER_PORT        = '8001'           // host port; matches TEXCOMPILER_BIND
+        TEXCOMPILER_TEX_PROFILE = 'compatible'     // Dockerfile ARG TEX_PROFILE: compatible | full
+        RUST_LOG                = 'info'           // deploy/texcompiler.env.example
+        SERVICE_URL             = 'http://127.0.0.1:8001'
+        // Same digest the Dockerfile builds with, so gates and image agree.
+        RUST_IMAGE              = 'rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea'
+        NODE_IMAGE              = 'node:22-alpine'
+        // Optional. Leave unset for unauthenticated compilation; compose.yaml
+        // passes ${TEXCOMPILER_API_TOKEN:-} into the container. To use one:
+        //   TEXCOMPILER_API_TOKEN = credentials('texcompiler-api-token')
     }
 
     stages {
         stage('Clone') {
             steps {
-                checkout scm                // if the job is SCM-backed (GitHub/GitLab hook)
+                checkout scm                // job must be configured as "Pipeline script from SCM"
                 // otherwise, explicit clone:
                 // git branch: 'dev', url: 'https://github.com/bbinxx/TexCompiler.git'
             }
         }
 
-        stage('Docker deploy') {
+        stage('Preflight') {
             steps {
                 sh '''
                     set -euo pipefail
-                    docker compose build
-                    docker compose up -d --wait
+                    command -v docker >/dev/null || { echo 'docker is not installed on this executor'; exit 1; }
+                    docker version --format 'Docker server {{.Server.Version}}'
+                    docker compose version
+                    test -f Dockerfile
+                    test -f compose.yaml
+                    test -f deploy/seccomp.json
+                    test -f rust-toolchain.toml
+                '''
+            }
+        }
+
+        stage('Rust gates') {
+            steps {
+                // Mirrors .github/workflows/rust.yml, but executes inside the
+                // pinned Rust image so the executor needs no toolchain.
+                // CARGO_TARGET_DIR points at /tmp so the container never writes
+                // root-owned files into the Jenkins workspace.
+                sh '''
+                    set -euo pipefail
+                    mkdir -p "$HOME/.cache/texcompiler-cargo-registry"
+                    docker run --rm \
+                      -v "$WORKSPACE:/src" \
+                      -v "$HOME/.cache/texcompiler-cargo-registry:/usr/local/cargo/registry" \
+                      -w /src \
+                      -e CARGO_TARGET_DIR=/tmp/texcompiler-target \
+                      "$RUST_IMAGE" \
+                      bash -euo pipefail -c "
+                        cargo fmt --version >/dev/null 2>&1 || rustup component add rustfmt clippy
+                        echo '--- cargo fmt ---'
+                        cargo fmt --all -- --check
+                        echo '--- cargo clippy ---'
+                        cargo clippy --locked --all-targets --all-features -- -D warnings
+                        echo '--- cargo test ---'
+                        cargo test --locked --all-features
+                        echo '--- cargo build --release ---'
+                        cargo build --locked --release
+                        echo '--- rust gates passed ---'
+                      "
+                '''
+            }
+        }
+
+        stage('Web tests') {
+            steps {
+                // Pure node:test suites over web/static/js; no browser needed
+                // (scripts/verification/browser.cjs is the Chrome-based one and
+                // is intentionally not run here).
+                sh '''
+                    set -euo pipefail
+                    if command -v node >/dev/null 2>&1; then
+                      node --test tests/web/*.test.mjs
+                    else
+                      docker run --rm -v "$WORKSPACE:/src" -w /src "$NODE_IMAGE" \
+                        node --test tests/web/*.test.mjs
+                    fi
+                '''
+            }
+        }
+
+        stage('Build') {
+            steps {
+                // TEXCOMPILER_TEX_PROFILE becomes Dockerfile ARG TEX_PROFILE.
+                sh 'docker compose build'
+            }
+        }
+
+        stage('Container policy check') {
+            steps {
+                sh '''
+                    set -euo pipefail
+                    if command -v node >/dev/null 2>&1 && test -r /proc/sys/user/max_user_namespaces; then
+                      node scripts/verification/container-policy.cjs
+                    else
+                      echo 'Skipping scripts/verification/container-policy.cjs (node or namespace sysctl unavailable).'
+                    fi
+                '''
+            }
+        }
+
+        stage('Deploy') {
+            steps {
+                sh '''
+                    set -euo pipefail
+                    docker compose up -d
                 '''
             }
         }
 
         stage('Verify') {
             steps {
+                // Dockerfile HEALTHCHECK has start-period=90s, so poll /ready
+                // rather than relying on a single immediate request.
                 sh '''
                     set -euo pipefail
-                    curl -fsS --max-time 5 http://127.0.0.1:8001/ready
+                    echo "Waiting for $SERVICE_URL/ready"
+                    ready=0
+                    for attempt in $(seq 1 60); do
+                      if curl -fsS --max-time 5 "$SERVICE_URL/ready" >/dev/null 2>&1; then
+                        ready=1
+                        break
+                      fi
+                      sleep 3
+                    done
+                    if [ "$ready" -ne 1 ]; then
+                      echo 'TexCompiler /ready health check failed.'
+                      exit 1
+                    fi
+                    curl -fsS "$SERVICE_URL/ready"; echo
                     docker compose ps
                 '''
             }
@@ -46,11 +165,19 @@ pipeline {
     }
 
     post {
-        failure {
-            sh 'docker compose ps; docker compose logs --tail 100 texcompiler' || true
+        success {
+            echo "TexCompiler deployed at ${env.SERVICE_URL} (port ${env.TEXCOMPILER_PORT})."
         }
-        always {
-            cleanWs()                       // needs the Workspace Cleanup plugin; drop if unused
+        failure {
+            // Runs after early aborts too, when the pipeline may already have
+            // left the node block; tolerate a missing node/FilePath context.
+            script {
+                try {
+                    sh 'docker compose ps; docker compose logs --tail 200 texcompiler'
+                } catch (diagnosticsError) {
+                    echo "Diagnostics skipped: ${diagnosticsError.message}"
+                }
+            }
         }
     }
 }

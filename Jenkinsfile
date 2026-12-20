@@ -1,6 +1,6 @@
 // Jenkinsfile — clone + Docker Compose deploy
 pipeline {
-    agent { label 'atlas-docker' }          // any agent with Docker + Compose
+    agent any                               // executor must have Docker + Compose
 
     options {
         timestamps()

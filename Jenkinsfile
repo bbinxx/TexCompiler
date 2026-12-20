@@ -11,8 +11,10 @@ pipeline {
     environment {
         COMPOSE_PROJECT_NAME = 'texcompiler'
         TEXCOMPILER_PORT     = '8001'
-        // TEXCOMPILER_API_TOKEN from Jenkins credentials, if the service needs one
-        TEXCOMPILER_API_TOKEN = credentials('texcompiler-api-token')
+        // compose.yaml reads ${TEXCOMPILER_API_TOKEN:-} and defaults to empty,
+        // and public compilation works without a token. To deploy with a token,
+        // bind it here once the Jenkins credential exists:
+        //   TEXCOMPILER_API_TOKEN = credentials('texcompiler-api-token')
     }
 
     stages {
@@ -47,10 +49,15 @@ pipeline {
 
     post {
         failure {
-            sh 'docker compose ps; docker compose logs --tail 100 texcompiler' || true
-        }
-        always {
-            cleanWs()                       // needs the Workspace Cleanup plugin; drop if unused
+            // Runs after an early abort too, when the pipeline may have already
+            // left the node block; tolerate a missing node/FilePath context.
+            script {
+                try {
+                    sh 'docker compose ps; docker compose logs --tail 100 texcompiler'
+                } catch (diagnosticsError) {
+                    echo "Diagnostics skipped: ${diagnosticsError.message}"
+                }
+            }
         }
     }
 }

@@ -10,13 +10,16 @@
 // pipeline deliberately uses the Docker path so the service runs in the
 // hardened compose.yaml profile (read-only rootfs, cap_drop ALL, seccomp,
 // pids/memory/cpu limits) instead of directly on the executor.
+//
+// Rust gates (fmt, clippy, test, release build) do run natively on the
+// executor before the image build, matching .github/workflows/rust.yml.
 pipeline {
     agent any                               // executor must have Docker + Compose
 
     options {
         timestamps()
         disableConcurrentBuilds()
-        timeout(time: 45, unit: 'MINUTES')  // first TeX Live image build is slow
+        timeout(time: 60, unit: 'MINUTES')  // cargo release build + first TeX Live image build
         buildDiscarder(logRotator(numToKeepStr: '20'))
     }
 
@@ -47,9 +50,35 @@ pipeline {
                     command -v docker >/dev/null || { echo 'docker is not installed on this executor'; exit 1; }
                     docker version --format 'Docker server {{.Server.Version}}'
                     docker compose version
+                    command -v rustup >/dev/null || {
+                      echo 'rustup is not installed on this executor; install it and toolchain 1.100.0'
+                      exit 1
+                    }
                     test -f Dockerfile
                     test -f compose.yaml
                     test -f deploy/seccomp.json
+                '''
+            }
+        }
+
+        stage('Rust gates') {
+            steps {
+                // Mirrors .github/workflows/rust.yml against rust-toolchain.toml
+                // (channel 1.100.0, components rustfmt + clippy).
+                sh '''
+                    set -euo pipefail
+                    if ! rustup toolchain list | grep -q '^1.100.0'; then
+                      rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+                    fi
+                    cargo +1.100.0 fmt --all -- --check
+                    cargo +1.100.0 clippy --locked --all-targets --all-features -- -D warnings
+                    cargo +1.100.0 test --locked --all-features
+                    cargo +1.100.0 build --locked --release
+                    if command -v node >/dev/null 2>&1; then
+                      node --test tests/web/*.test.mjs
+                    else
+                      echo 'node not found on this executor; skipping node --test tests/web/*.test.mjs'
+                    fi
                 '''
             }
         }

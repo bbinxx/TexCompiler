@@ -6,13 +6,13 @@
 //   ports: "127.0.0.1:${TEXCOMPILER_PORT:-8001}:8000"
 // The container listens on PORT=8000 (Dockerfile) and is mapped to 8001 on the host.
 //
-// The native (non-Docker) path is ./run.sh -> scripts/dev/run-rust.sh; this
-// pipeline deliberately uses the Docker path so the service runs in the
-// hardened compose.yaml profile (read-only rootfs, cap_drop ALL, seccomp,
-// pids/memory/cpu limits) instead of directly on the executor.
-//
-// Rust gates (fmt, clippy, test, release build) do run natively on the
-// executor before the image build, matching .github/workflows/rust.yml.
+// The executor needs only Docker + the Compose plugin: the Rust gates run
+// inside the same pinned rust:1.100.0-bookworm image the Dockerfile builds
+// with, so no rustup, system toolchain or Node install is required on the
+// Jenkins node. The native (non-Docker) path is ./run.sh ->
+// scripts/dev/run-rust.sh; this pipeline deploys through compose.yaml so the
+// service runs in the hardened profile (read-only rootfs, cap_drop ALL,
+// seccomp, pids/memory/cpu limits) instead of directly on the executor.
 pipeline {
     agent any                               // executor must have Docker + Compose
 
@@ -29,6 +29,9 @@ pipeline {
         TEXCOMPILER_TEX_PROFILE = 'compatible'     // Dockerfile ARG TEX_PROFILE: compatible | full
         RUST_LOG                = 'info'           // deploy/texcompiler.env.example
         SERVICE_URL             = 'http://127.0.0.1:8001'
+        // Same digest the Dockerfile builds with, so gates and image agree.
+        RUST_IMAGE              = 'rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea'
+        NODE_IMAGE              = 'node:22-alpine'
         // Optional. Leave unset for unauthenticated compilation; compose.yaml
         // passes ${TEXCOMPILER_API_TOKEN:-} into the container. To use one:
         //   TEXCOMPILER_API_TOKEN = credentials('texcompiler-api-token')
@@ -50,34 +53,57 @@ pipeline {
                     command -v docker >/dev/null || { echo 'docker is not installed on this executor'; exit 1; }
                     docker version --format 'Docker server {{.Server.Version}}'
                     docker compose version
-                    command -v rustup >/dev/null || {
-                      echo 'rustup is not installed on this executor; install it and toolchain 1.100.0'
-                      exit 1
-                    }
                     test -f Dockerfile
                     test -f compose.yaml
                     test -f deploy/seccomp.json
+                    test -f rust-toolchain.toml
                 '''
             }
         }
 
         stage('Rust gates') {
             steps {
-                // Mirrors .github/workflows/rust.yml against rust-toolchain.toml
-                // (channel 1.100.0, components rustfmt + clippy).
+                // Mirrors .github/workflows/rust.yml, but executes inside the
+                // pinned Rust image so the executor needs no toolchain.
+                // CARGO_TARGET_DIR points at /tmp so the container never writes
+                // root-owned files into the Jenkins workspace.
                 sh '''
                     set -euo pipefail
-                    if ! rustup toolchain list | grep -q '^1.100.0'; then
-                      rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
-                    fi
-                    cargo +1.100.0 fmt --all -- --check
-                    cargo +1.100.0 clippy --locked --all-targets --all-features -- -D warnings
-                    cargo +1.100.0 test --locked --all-features
-                    cargo +1.100.0 build --locked --release
+                    mkdir -p "$HOME/.cache/texcompiler-cargo-registry"
+                    docker run --rm \
+                      -v "$WORKSPACE:/src" \
+                      -v "$HOME/.cache/texcompiler-cargo-registry:/usr/local/cargo/registry" \
+                      -w /src \
+                      -e CARGO_TARGET_DIR=/tmp/texcompiler-target \
+                      "$RUST_IMAGE" \
+                      bash -euo pipefail -c "
+                        cargo fmt --version >/dev/null 2>&1 || rustup component add rustfmt clippy
+                        echo '--- cargo fmt ---'
+                        cargo fmt --all -- --check
+                        echo '--- cargo clippy ---'
+                        cargo clippy --locked --all-targets --all-features -- -D warnings
+                        echo '--- cargo test ---'
+                        cargo test --locked --all-features
+                        echo '--- cargo build --release ---'
+                        cargo build --locked --release
+                        echo '--- rust gates passed ---'
+                      "
+                '''
+            }
+        }
+
+        stage('Web tests') {
+            steps {
+                // Pure node:test suites over web/static/js; no browser needed
+                // (scripts/verification/browser.cjs is the Chrome-based one and
+                // is intentionally not run here).
+                sh '''
+                    set -euo pipefail
                     if command -v node >/dev/null 2>&1; then
                       node --test tests/web/*.test.mjs
                     else
-                      echo 'node not found on this executor; skipping node --test tests/web/*.test.mjs'
+                      docker run --rm -v "$WORKSPACE:/src" -w /src "$NODE_IMAGE" \
+                        node --test tests/web/*.test.mjs
                     fi
                 '''
             }

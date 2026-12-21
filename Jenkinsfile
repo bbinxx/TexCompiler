@@ -58,11 +58,20 @@ pipeline {
                     command -v docker >/dev/null || { echo 'docker is not installed on this executor'; exit 1; }
                     docker version --format 'Docker server {{.Server.Version}}'
                     docker compose version
-                    # Host namespace policy: GitHub's workflows relax this before
-                    # running container-policy.cjs; print it so a later failure is
-                    # attributable to the host rather than the pipeline.
+                    # Host namespace policy. GitHub's workflows relax this before
+                    # running container-policy.cjs (.github/workflows/container.yml),
+                    # and the deployed service's bwrap sandbox needs it too: with the
+                    # restriction on, bwrap dies at loopback setup ("Failed
+                    # RTM_NEWADDR") and readiness fails closed. Print it every run and
+                    # shout when it is the known blocker.
                     echo "userns limit: $(cat /proc/sys/user/max_user_namespaces 2>/dev/null || echo unknown)"
-                    echo "apparmor_restrict_unprivileged_userns: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo absent)"
+                    restrict="$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo absent)"
+                    echo "apparmor_restrict_unprivileged_userns: $restrict"
+                    if [ "$restrict" = "1" ]; then
+                      echo 'WARNING: kernel.apparmor_restrict_unprivileged_userns=1 blocks the unprivileged user namespaces bwrap needs.'
+                      echo 'WARNING: expected failures: Container policy check, deployed /ready (service unusable on 127.0.0.1:8001).'
+                      echo 'WARNING: host fix, run as root: sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 (persist in /etc/sysctl.d/).'
+                    fi
                     test -f Dockerfile
                     test -f compose.yaml
                     test -f deploy/seccomp.json

@@ -170,9 +170,15 @@ pipeline {
 
         stage('Deploy') {
             steps {
+                // Always start a fresh container. Readiness is probed exactly once
+                // at process start (src/api/routes.rs) and never re-probed, so a
+                // container left over from an earlier run stays not-ready forever
+                // even after the host is fixed. Compose also skips recreation when
+                // the image config digest is unchanged (all layers cached), which
+                // would make Verify test a stale process instead of this run's.
                 sh '''
                     set -eu
-                    docker compose up -d
+                    docker compose up -d --force-recreate
                 '''
             }
         }

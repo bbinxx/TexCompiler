@@ -12,8 +12,8 @@ three TeX engines and their fonts. Install latexmk, BibTeX/Biber and Poppler
 tools for the complete compatibility suite. See deploy/README.md for the
 validated container policy. Non-Linux worker execution is unsupported.
 
-Run ./run.sh or ./run-rust.sh from the repository; both build the two binaries
-and start the service on loopback port 8001. cargo run alone does not guarantee
+Run ./run.sh from the repository; it builds the two binaries
+and starts the service on loopback port 8001. cargo run alone does not guarantee
 the helper is built; use cargo build --bins first when launching manually.
 TEXCOMPILER_BIND overrides PORT. Setting PORT binds a remote listener and
 accepts requests without authentication unless TEXCOMPILER_API_TOKEN is set. Never use a client-supplied worker path.

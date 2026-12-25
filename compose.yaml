@@ -25,11 +25,5 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
     ports:
       - "127.0.0.1:${TEXCOMPILER_PORT:?TEXCOMPILER_PORT must be set in ENV_FILE}:8000"
-    networks:
-      - tunnel-net
     stop_grace_period: 150s
     restart: unless-stopped
-
-networks:
-  tunnel-net:
-    external: true

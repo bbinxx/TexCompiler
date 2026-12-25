@@ -28,7 +28,15 @@ pipeline {
             steps {
                 sh '''
                     set -eu
-                    test -f "$TEXCOMPILER_ENV_FILE" || { echo "Missing env file: $TEXCOMPILER_ENV_FILE"; exit 1; }
+                    if [ ! -f "$TEXCOMPILER_ENV_FILE" ]; then
+                      echo "Missing env file: $TEXCOMPILER_ENV_FILE"
+                      exit 1
+                    fi
+                    if [ ! -r "$TEXCOMPILER_ENV_FILE" ]; then
+                      echo "Permission denied reading env file: $TEXCOMPILER_ENV_FILE"
+                      echo "Host fix: sudo chown $(id -un):$(id -gn) '$TEXCOMPILER_ENV_FILE' || sudo chmod 640 '$TEXCOMPILER_ENV_FILE'"
+                      exit 1
+                    fi
                     restrict="$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo absent)"
                     if [ "$restrict" = "1" ]; then
                       echo 'WARNING: apparmor_restrict_unprivileged_userns=1 blocks bwrap. Fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0'
@@ -50,6 +58,7 @@ pipeline {
                               -v "$HOME/.cache/texcompiler-target:/tmp/texcompiler-target" \
                               -w /src \
                               -e CARGO_TARGET_DIR=/tmp/texcompiler-target \
+                              -e CARGO_BUILD_JOBS=2 \
                               "$RUST_IMAGE" \
                               bash -euo pipefail -c "
                                 cargo fmt --version >/dev/null 2>&1 || rustup component add rustfmt clippy

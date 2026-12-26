@@ -13,10 +13,7 @@ services:
     security_opt:
       - no-new-privileges:true
       - seccomp=./deploy/seccomp.json
-      # bwrap changes only its NEW user namespace's limit to block nesting.
       - systempaths=unconfined
-      # The default Docker AppArmor profile denies nested namespace mounts.
-      # Scope this exception to the service; never change the host's policy here.
       - apparmor=unconfined
     pids_limit: 128
     mem_limit: 3g
@@ -25,8 +22,8 @@ services:
       - /tmp:size=536870912,mode=1777,nosuid,nodev
     environment:
       PORT: "8000"
-      TEXCOMPILER_API_TOKEN: ${TEXCOMPILER_API_TOKEN:-}
+      RUST_LOG: ${RUST_LOG:-info}
     ports:
-      - "127.0.0.1:${TEXCOMPILER_PORT:-8001}:8000"
+      - "127.0.0.1:${TEXCOMPILER_PORT:?TEXCOMPILER_PORT must be set in ENV_FILE}:8000"
     stop_grace_period: 150s
     restart: unless-stopped

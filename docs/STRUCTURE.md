@@ -18,7 +18,7 @@
 | .github/workflows/ | Fast/native/container/dependency and gated release checks |
 
 Cargo.toml/Cargo.lock and platform-standard Dockerfile/Compose/Procfile remain
-at the root. run.sh and run-rust.sh are optional Rust launchers. The HTTP binary
+at the root. run.sh is an optional Rust launcher. The HTTP binary
 also runs directly after cargo build --bins; there is no launcher requirement.
 
 This retirement branch removes the legacy Python subtree, dependency files, CI and launchers. Merge follows container validation.

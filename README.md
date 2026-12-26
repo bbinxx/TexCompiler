@@ -11,7 +11,7 @@ No Python interpreter is needed by the service or included in its runtime image.
 |---|---|---|
 | Direct Cargo, no shell launcher | `cargo build --locked --bins` then `cargo run --locked --bin texcompiler` | Rust and native tools below |
 | Release binaries, no shell launcher | `cargo build --locked --release --bins` then `./target/release/texcompiler` | Native tools below |
-| Convenience shell launcher | `./run.sh` or `./run-rust.sh` | Same native dependencies; builds both binaries |
+| Convenience shell launcher | `./run.sh` | Same native dependencies; builds both binaries |
 | Docker Compose | `docker compose up --build -d` | Docker Engine, Compose plugin and a compatible Linux host |
 
 The HTTP binary automatically finds the worker beside itself. Always build or
@@ -89,16 +89,14 @@ For a different local port:
 TEXCOMPILER_BIND=127.0.0.1:9000 ./target/release/texcompiler
 ```
 
-## Run with the shell launchers
+## Run with the shell launcher
 
 ```sh
 ./run.sh
-# Equivalent:
-./run-rust.sh
 ```
 
-These are optional wrappers around the build-and-run commands above. The
-canonical helper is `scripts/dev/run-rust.sh`; both root launchers delegate to it.
+This is an optional wrapper around the build-and-run commands above. The
+canonical helper is `scripts/dev/run-rust.sh`; the root launcher delegates to it.
 
 ## Test an HTTP compilation
 
